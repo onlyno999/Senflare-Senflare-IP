@@ -93,6 +93,7 @@ CONFIG = {
         'saas.sin.fan',
         'cloudflare-ip.mofashi.ltd',
         'cloudflare.182682.xyz',
+        'cf.777791.xyz',
     ],
 
     # 🔍 网络测试配置
