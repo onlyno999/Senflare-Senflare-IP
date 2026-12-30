@@ -1454,11 +1454,11 @@ def main():
     logger.info("🔍 ===== 延迟排名前30%筛选 =====")
     # 对快速筛选的IP进行延迟排名筛选，使用快速筛选的实际延迟数据
     quick_filter_results = []
-    for ip in filtered_ips:
-        # 重新获取快速筛选的延迟数据
-        is_good, delay = quick_filter_ip(ip)
-        if is_good:
-            quick_filter_results.append((ip, delay, delay, 0))  # (ip, min_delay, avg_delay, stability)
+    # 并发重测延迟，逐个排队测太慢、看着像卡住
+    with ThreadPoolExecutor(max_workers=32) as ex:
+        for ip, (is_good, delay) in zip(filtered_ips, ex.map(quick_filter_ip, filtered_ips)):
+            if is_good:
+                quick_filter_results.append((ip, delay, delay, 0))  # (ip, min_delay, avg_delay, stability)
     
     latency_filtered_ips = latency_filter_ips(quick_filter_results, CONFIG["latency_filter_percentage"])
     logger.info(f"🔍 延迟筛选完成，保留 {len(latency_filtered_ips)} 个IP")
@@ -1473,15 +1473,19 @@ def main():
     logger.info("🔍 ===== 带宽测试 =====")
     # 进行带宽测试
     bandwidth_results = []
-    for i, (ip, delay) in enumerate(tcp_ping_ips, 1):
+    # 并发测带宽：逐个排队测，一个慢 IP 就能拖住整轮
+    def _bw(item):
+        i, (ip, delay) = item
         is_fast, bandwidth, latency = test_ip_bandwidth_only(ip, i, len(tcp_ping_ips))
-        if is_fast:
-            # 使用TCP Ping测试的延迟数据
-            min_delay = delay
-            avg_delay = delay
-            stability = 100  # 默认稳定性
-            score = calculate_score(min_delay, avg_delay, bandwidth, stability)
-            bandwidth_results.append((ip, min_delay, avg_delay, bandwidth, latency, score))
+        if not is_fast:
+            return None
+        # 使用TCP Ping测试的延迟数据，稳定性默认100
+        score = calculate_score(delay, delay, bandwidth, 100)
+        return (ip, delay, delay, bandwidth, latency, score)
+    with ThreadPoolExecutor(max_workers=16) as ex:
+        for r in ex.map(_bw, enumerate(tcp_ping_ips, 1)):
+            if r:
+                bandwidth_results.append(r)
     available_ips = bandwidth_results
 
     # 8. 保存高级文件（按评分排序）
