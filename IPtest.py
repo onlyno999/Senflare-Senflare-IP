@@ -83,10 +83,10 @@ logger = logging.getLogger(__name__)
 # ===== 核心配置 =====
 # 程序运行的核心参数配置，可根据需要调整
 CONFIG = {
-    # 📥 IP来源配置 - 只解析这三个优选域名（用户定版，就留这三个地址）
-    # 这三个域名是地域解析：权威按地区/运营商分线路返回不同 IP，
+    # 📥 IP来源配置 - 只解析下面这些域名
     # 只做普通 DoH 解析：域名正常返回什么 IP 就收什么，不做地域扫描。
     "domains": [
+        'cf.090227.xyz',
         'lax.xxxxxxxx.nyc.mn',
         'nrt.xxxxxxxx.nyc.mn',
         'fra.xxxxxxxx.nyc.mn',
