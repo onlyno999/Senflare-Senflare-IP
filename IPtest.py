@@ -790,7 +790,7 @@ def quick_filter_ip(ip):
     
     return (False, 0)
 
-def test_ip_speed(ip, max_bytes=5 * 1024 * 1024, deadline=6.0):
+def test_ip_speed(ip, max_bytes=5 * 1024 * 1024, deadline=6.0, _retry=True):
     """真走被测 IP 测下载速度：TCP 连到 IP:443，TLS SNI/Host 用 speed.cloudflare.com，
     下载测速文件计时。只算下载段（不含握手），返回 Mbps，失败返回 0。"""
     start = time.time()
@@ -804,7 +804,10 @@ def test_ip_speed(ip, max_bytes=5 * 1024 * 1024, deadline=6.0):
         tls.sendall((
             f"GET /__down?bytes={max_bytes} HTTP/1.1\r\n"
             "Host: speed.cloudflare.com\r\n"
-            "User-Agent: Mozilla/5.0\r\n"
+            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n"
+            "Accept: */*\r\n"
+            "Accept-Language: zh-CN,zh;q=0.9,en;q=0.8\r\n"
+            "Referer: https://speed.cloudflare.com/\r\n"
             "Connection: close\r\n\r\n"
         ).encode())
         buf = b''
@@ -815,8 +818,11 @@ def test_ip_speed(ip, max_bytes=5 * 1024 * 1024, deadline=6.0):
             buf += chunk
         head, _, rest = buf.partition(b'\r\n\r\n')
         if b' 200' not in head.split(b'\r\n')[0]:
-            logger.info(f"⚠️ {ip} 测速响应异常: {head.split(chr(13).encode())[0][:60]!r}")
             tls.close()
+            if _retry and b' 403' in head.split(b'\r\n')[0]:
+                time.sleep(1.5)
+                return test_ip_speed(ip, max_bytes, deadline, _retry=False)
+            logger.info(f"⚠️ {ip} 测速响应异常: {head.split(chr(13).encode())[0][:60]!r}")
             return 0.0
         got = len(rest)
         t0 = time.time()
@@ -1510,7 +1516,14 @@ def main():
                 speed_results.append((ip, speed))
     logger.info(f"🔍 测速完成，{len(speed_results)}/{len(filtered_ips)} 个IP测出速度")
 
-    # 按域名挑速度最快的前30%
+    # 防护：测速大面积失败（测速站拦截等）时不覆盖上一轮 Pro，避免 Pro 塌成几条
+    if len(speed_results) < max(5, len(filtered_ips) * 0.3):
+        logger.warning(f"⚠️ 测速成功率太低（{len(speed_results)}/{len(filtered_ips)}），保留上一轮 Pro 不覆盖")
+        available_ips = []
+    else:
+        available_ips = None  # 下面按域名挑选后赋值
+
+    # 按域名挑速度最快的前50%
     keep = set()
     for domain in CONFIG["domains"]:
         own = [(ip, s) for ip, s in speed_results if domain in ip_domains.get(ip, ())]
@@ -1519,8 +1532,9 @@ def main():
         for ip, s in own[:k]:
             keep.add(ip)
         logger.info(f"🏆 {domain}：测速后 {len(own)} 个，挑速度最快的前{CONFIG['pro_per_domain_percent']}%共 {min(len(own), k)} 个")
-    available_ips = [(ip, 0, 0, s, 0, s) for ip, s in speed_results if ip in keep]
-    logger.info(f"🏆 按域名挑选完成，Pro 共 {len(available_ips)} 个IP")
+    if available_ips is None:
+        available_ips = [(ip, 0, 0, s, 0, s) for ip, s in speed_results if ip in keep]
+        logger.info(f"🏆 按域名挑选完成，Pro 共 {len(available_ips)} 个IP")
 
     # 8. 保存高级文件（按评分排序）
     # 生成高级版IP列表和详细排名信息
