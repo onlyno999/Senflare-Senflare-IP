@@ -112,7 +112,7 @@ CONFIG = {
     "advanced_mode": True,                  # 高级模式开关（True=开启，False=关闭）
     "bandwidth_test_count": 3,              # 带宽测试次数
     "bandwidth_test_size_mb": 10,             # 带宽测试文件大小（MB）
-    "latency_filter_percentage": 30,        # 延迟排名前百分比（取前30%的IP）
+    "pro_per_domain": 10,                   # 每个域名挑最快的几个 IP 进带宽测速（Pro 候选）
 }
 
 # ===== 国家/地区映射表 =====
@@ -1349,6 +1349,7 @@ def main():
     # 从多个API源并发采集IP地址，获取大量候选IP
     logger.info("📥 ===== 采集IP地址 =====")
     all_ips = []
+    ip_domains = {}  # IP -> 来源域名集合，Pro 按域名挑最快的要用
     successful_sources = 0
     failed_sources = 0
     
@@ -1359,6 +1360,8 @@ def main():
             logger.info(f"🔍 解析 {domain} ...")
             domain_ips = resolve_domain_ips(domain)
             all_ips.extend(sorted(domain_ips))
+            for ip in domain_ips:
+                ip_domains.setdefault(ip, set()).add(domain)
             successful_sources += 1
             logger.info(f"✅ {domain} 解析到 {len(domain_ips)} 个 IP")
         except Exception as e:
@@ -1443,10 +1446,9 @@ def main():
     else:
         logger.warning("⚠️ 无有效记录可保存")
 
-    # 7. 延迟排名前30%筛选（基于快速筛选结果）
-    # 根据延迟性能筛选出前30%的IP，用于后续深度测试
-    logger.info("🔍 ===== 延迟排名前30%筛选 =====")
-    # 对快速筛选的IP进行延迟排名筛选，使用快速筛选的实际延迟数据
+    # 7. 按域名挑最快的 IP（每个域名都挑，不搞全局一刀切）
+    # 全局前30%会把慢域名整批刷掉；改成每个域名内部按延迟排序，挑最快的几个进测速
+    logger.info("🔍 ===== 按域名挑最快的IP =====")
     quick_filter_results = []
     # 并发重测延迟，逐个排队测太慢、看着像卡住
     with ThreadPoolExecutor(max_workers=32) as ex:
@@ -1454,8 +1456,16 @@ def main():
             if is_good:
                 quick_filter_results.append((ip, delay, delay, 0))  # (ip, min_delay, avg_delay, stability)
     
-    latency_filtered_ips = latency_filter_ips(quick_filter_results, CONFIG["latency_filter_percentage"])
-    logger.info(f"🔍 延迟筛选完成，保留 {len(latency_filtered_ips)} 个IP")
+    delay_by_ip = {ip: delay for ip, delay, _, _ in quick_filter_results}
+    picked = {}
+    for domain in CONFIG["domains"]:
+        own = [ip for ip in delay_by_ip if domain in ip_domains.get(ip, ())]
+        own.sort(key=lambda ip: delay_by_ip[ip])
+        for ip in own[:CONFIG["pro_per_domain"]]:
+            picked[ip] = delay_by_ip[ip]
+        logger.info(f"🔍 {domain}：{len(own)} 个可用，挑最快的 {min(len(own), CONFIG['pro_per_domain'])} 个")
+    latency_filtered_ips = [(ip, d, d, 0) for ip, d in picked.items()]
+    logger.info(f"🔍 按域名挑选完成，共 {len(latency_filtered_ips)} 个IP进测速")
 
     # 8. TCP Ping测试（只测试延迟，不测试带宽）
     # 对筛选后的IP进行精确的TCP延迟测试
