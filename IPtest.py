@@ -825,18 +825,23 @@ def test_ip_bandwidth_only(ip, current, total):
         
         best_speed = 0
         best_latency = 0
+        deadline = time.time() + 20  # 单个 IP 带宽测试总时限 20 秒，超时直接跳过，不许卡住整轮
         
         # 使用配置的测试次数
         test_count = CONFIG["bandwidth_test_count"]
         for test_attempt in range(test_count):
+            if time.time() > deadline:
+                break
             for url in test_urls:
+                if time.time() > deadline:
+                    break
                 try:
                     start_time = time.time()
                     
                     # 发送HTTP请求测试带宽
                     response = session.get(
                         url, 
-                        timeout=15,
+                        timeout=8,
                         headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'},
                         stream=True
                     )
@@ -851,7 +856,7 @@ def test_ip_bandwidth_only(ip, current, total):
                             if chunk:
                                 data_size += len(chunk)
                                 # 限制测试时间，避免过长时间
-                                if time.time() - start_download > 10:  # 最多测试10秒
+                                if time.time() - start_download > 5 or time.time() > deadline:  # 最多测试5秒
                                     break
                                 # 如果下载了足够的数据就停止
                                 if data_size > 10 * 1024 * 1024:  # 10MB
@@ -866,10 +871,9 @@ def test_ip_bandwidth_only(ip, current, total):
                             best_speed = max(best_speed, speed_mbps)
                             best_latency = latency if best_latency == 0 else min(best_latency, latency)
                             
-                            # 如果速度很好，可以提前返回
-                            if speed_mbps > 5:  # 超过5Mbps就认为很好
-                                logger.info(f"⚡ [{current}/{total}] {ip}（带宽综合速度：{best_speed:.2f}Mbps）")
-                                return (True, best_speed, best_latency)
+                            # 测出速度就够了，不再重复下载，免得慢 IP 卡住整轮
+                            logger.info(f"⚡ [{current}/{total}] {ip}（带宽综合速度：{best_speed:.2f}Mbps）")
+                            return (True, best_speed, best_latency)
                 
                 except Exception as e:
                     logger.debug(f"IP {ip} 带宽测试失败: {str(e)[:50]}")
