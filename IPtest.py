@@ -113,7 +113,7 @@ CONFIG = {
     "advanced_mode": True,                  # 高级模式开关（True=开启，False=关闭）
     "bandwidth_test_count": 3,              # 带宽测试次数
     "bandwidth_test_size_mb": 10,             # 带宽测试文件大小（MB）
-    "pro_per_domain_percent": 30,           # 每个域名内部挑最快的前百分之几进带宽测速（Pro 候选）
+    "pro_per_domain": 10,                   # 每个域名挑最快的几个 IP 进带宽测速（Pro 候选）
 }
 
 # ===== 国家/地区映射表 =====
@@ -1462,10 +1462,9 @@ def main():
     for domain in CONFIG["domains"]:
         own = [ip for ip in delay_by_ip if domain in ip_domains.get(ip, ())]
         own.sort(key=lambda ip: delay_by_ip[ip])
-        k = max(1, -(-len(own) * CONFIG["pro_per_domain_percent"] // 100))  # 前30%，至少挑1个
-        for ip in own[:k]:
+        for ip in own[:CONFIG["pro_per_domain"]]:
             picked[ip] = delay_by_ip[ip]
-        logger.info(f"🔍 {domain}：{len(own)} 个可用，挑最快的前{CONFIG['pro_per_domain_percent']}%共 {min(len(own), k)} 个")
+        logger.info(f"🔍 {domain}：{len(own)} 个可用，挑最快的 {min(len(own), CONFIG['pro_per_domain'])} 个")
     latency_filtered_ips = [(ip, d, d, 0) for ip, d in picked.items()]
     logger.info(f"🔍 按域名挑选完成，共 {len(latency_filtered_ips)} 个IP进测速")
 
