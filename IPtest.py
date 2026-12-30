@@ -113,7 +113,7 @@ CONFIG = {
     "advanced_mode": True,                  # 高级模式开关（True=开启，False=关闭）
     "bandwidth_test_count": 3,              # 带宽测试次数
     "bandwidth_test_size_mb": 10,             # 带宽测试文件大小（MB）
-    "pro_per_domain": 10,                   # 每个域名挑最快的几个 IP 进带宽测速（Pro 候选）
+    "pro_per_domain": 10,                   # 测速后每个域名保留最快的几个 IP 进 Pro（不够就全留）
 }
 
 # ===== 国家/地区映射表 =====
@@ -1447,9 +1447,8 @@ def main():
     else:
         logger.warning("⚠️ 无有效记录可保存")
 
-    # 7. 按域名挑最快的 IP（每个域名都挑，不搞全局一刀切）
-    # 全局前30%会把慢域名整批刷掉；改成每个域名内部按延迟排序，挑最快的几个进测速
-    logger.info("🔍 ===== 按域名挑最快的IP =====")
+    # 7. 全部可用 IP 都进测速，测完再按域名挑最快的（不提前一刀切）
+    logger.info("🔍 ===== 延迟重测（全部可用IP进测速） =====")
     quick_filter_results = []
     # 并发重测延迟，逐个排队测太慢、看着像卡住
     with ThreadPoolExecutor(max_workers=32) as ex:
@@ -1457,24 +1456,15 @@ def main():
             if is_good:
                 quick_filter_results.append((ip, delay, delay, 0))  # (ip, min_delay, avg_delay, stability)
     
-    delay_by_ip = {ip: delay for ip, delay, _, _ in quick_filter_results}
-    picked = {}
-    for domain in CONFIG["domains"]:
-        own = [ip for ip in delay_by_ip if domain in ip_domains.get(ip, ())]
-        own.sort(key=lambda ip: delay_by_ip[ip])
-        for ip in own[:CONFIG["pro_per_domain"]]:
-            picked[ip] = delay_by_ip[ip]
-        logger.info(f"🔍 {domain}：{len(own)} 个可用，挑最快的 {min(len(own), CONFIG['pro_per_domain'])} 个")
-    latency_filtered_ips = [(ip, d, d, 0) for ip, d in picked.items()]
-    logger.info(f"🔍 按域名挑选完成，共 {len(latency_filtered_ips)} 个IP进测速")
+    latency_filtered_ips = quick_filter_results
+    logger.info(f"🔍 共 {len(latency_filtered_ips)} 个可用IP，全部进测速")
 
     # 8. TCP Ping测试（只测试延迟，不测试带宽）
     # 对筛选后的IP进行精确的TCP延迟测试
     logger.info("🔍 ===== TCP Ping测试 =====")
     tcp_ping_ips = test_ips_concurrently([ip for ip, _, _, _ in latency_filtered_ips])
 
-    # 9. 带宽测试（只对筛选后的IP进行带宽测试）
-    # 对通过延迟筛选的IP进行HTTP带宽测试，评估网络性能
+    # 9. 带宽测试（全部可用 IP 都测，测完按域名挑最快的进 Pro）
     logger.info("🔍 ===== 带宽测试 =====")
     # 进行带宽测试
     bandwidth_results = []
@@ -1492,6 +1482,18 @@ def main():
             if r:
                 bandwidth_results.append(r)
     available_ips = bandwidth_results
+
+    # 测速后按域名挑最快的：每个域名保留综合评分最高的几个，不够就全留
+    if available_ips:
+        keep = set()
+        for domain in CONFIG["domains"]:
+            own = [r for r in available_ips if domain in ip_domains.get(r[0], ())]
+            own.sort(key=lambda r: r[5], reverse=True)  # 按综合评分
+            for r in own[:CONFIG["pro_per_domain"]]:
+                keep.add(r[0])
+            logger.info(f"🏆 {domain}：测速后 {len(own)} 个，保留最快的 {min(len(own), CONFIG['pro_per_domain'])} 个")
+        available_ips = [r for r in available_ips if r[0] in keep]
+        logger.info(f"🏆 按域名挑选完成，Pro 共 {len(available_ips)} 个IP")
 
     # 8. 保存高级文件（按评分排序）
     # 生成高级版IP列表和详细排名信息
