@@ -92,6 +92,13 @@ CONFIG = {
         'fra.xxxxxxxx.nyc.mn',
         'saas.sin.fan',
         'cloudflare-ip.mofashi.ltd',
+        'cf.877774.xyz',
+        'ct.877774.xyz',
+        'cmcc.877774.xyz',
+        'cu.877774.xyz',
+        'asia.877774.xyz',
+        'eur.877774.xyz',
+        'na.877774.xyz',
     ],
 
     # 🔍 网络测试配置
