@@ -52,6 +52,7 @@ import re
 import os
 import time
 import socket
+import ssl
 import json
 import ipaddress
 import logging
@@ -113,7 +114,7 @@ CONFIG = {
     "advanced_mode": True,                  # 高级模式开关（True=开启，False=关闭）
     "bandwidth_test_count": 3,              # 带宽测试次数
     "bandwidth_test_size_mb": 10,             # 带宽测试文件大小（MB）
-    "pro_per_domain_percent": 30,           # 每个域名内部挑最快的前百分之几进带宽测速（Pro 候选）
+    "pro_per_domain_percent": 30,           # 测速后每个域名挑速度最快的前百分之几进 Pro
 }
 
 # ===== 国家/地区映射表 =====
@@ -789,6 +790,49 @@ def quick_filter_ip(ip):
     
     return (False, 0)
 
+def test_ip_speed(ip, max_bytes=5 * 1024 * 1024, deadline=6.0):
+    """真走被测 IP 测下载速度：TCP 连到 IP:443，TLS SNI/Host 用 speed.cloudflare.com，
+    下载测速文件计时。只算下载段（不含握手），返回 Mbps，失败返回 0。"""
+    start = time.time()
+    try:
+        raw = socket.create_connection((ip, 443), timeout=5)
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        tls = ctx.wrap_socket(raw, server_hostname='speed.cloudflare.com')
+        tls.settimeout(5)
+        tls.sendall((
+            f"GET /__down?bytes={max_bytes} HTTP/1.1\r\n"
+            "Host: speed.cloudflare.com\r\n"
+            "User-Agent: Mozilla/5.0\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode())
+        buf = b''
+        while b'\r\n\r\n' not in buf:
+            chunk = tls.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+        head, _, rest = buf.partition(b'\r\n\r\n')
+        if b' 200' not in head.split(b'\r\n')[0]:
+            tls.close()
+            return 0.0
+        got = len(rest)
+        t0 = time.time()
+        while got < max_bytes and time.time() - start < deadline:
+            chunk = tls.recv(65536)
+            if not chunk:
+                break
+            got += len(chunk)
+        elapsed = time.time() - t0
+        tls.close()
+        if got < 100 * 1024 or elapsed <= 0:
+            return 0.0
+        return got * 8 / elapsed / 1e6
+    except Exception:
+        return 0.0
+
+
 def test_ip_bandwidth_only(ip, current, total):
     """
     通过HTTP下载测试IP带宽性能
@@ -1447,50 +1491,33 @@ def main():
     else:
         logger.warning("⚠️ 无有效记录可保存")
 
-    # 7. 按域名挑最快的 IP（每个域名挑自己里面最快的前30%，不搞全局一刀切）
-    logger.info("🔍 ===== 按域名挑最快的IP =====")
-    quick_filter_results = []
-    # 并发重测延迟，逐个排队测太慢、看着像卡住
-    with ThreadPoolExecutor(max_workers=32) as ex:
-        for ip, (is_good, delay) in zip(filtered_ips, ex.map(quick_filter_ip, filtered_ips)):
-            if is_good:
-                quick_filter_results.append((ip, delay, delay, 0))  # (ip, min_delay, avg_delay, stability)
-    
-    delay_by_ip = {ip: delay for ip, delay, _, _ in quick_filter_results}
-    picked = {}
+    # 7. 直接测速（不测延迟）：全部可用 IP 真走各自 IP 下载测速
+    # 测完按域名挑速度最快的前30%进 Pro，不搞全局一刀切
+    logger.info("🔍 ===== 直接测速（真走每个IP下载） =====")
+    speed_results = []
+    def _sp(item):
+        i, ip = item
+        speed = test_ip_speed(ip)
+        logger.info(f"⚡ [{i}/{len(filtered_ips)}] {ip}（实测速度：{speed:.2f}Mbps）")
+        return (ip, speed)
+    # 8 路并发：下载测速并发太高会互相抢带宽，排名就不准了
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for ip, speed in ex.map(_sp, enumerate(filtered_ips, 1)):
+            if speed > 0:
+                speed_results.append((ip, speed))
+    logger.info(f"🔍 测速完成，{len(speed_results)}/{len(filtered_ips)} 个IP测出速度")
+
+    # 按域名挑速度最快的前30%
+    keep = set()
     for domain in CONFIG["domains"]:
-        own = [ip for ip in delay_by_ip if domain in ip_domains.get(ip, ())]
-        own.sort(key=lambda ip: delay_by_ip[ip])
+        own = [(ip, s) for ip, s in speed_results if domain in ip_domains.get(ip, ())]
+        own.sort(key=lambda x: x[1], reverse=True)
         k = max(1, -(-len(own) * CONFIG["pro_per_domain_percent"] // 100))  # 前30%，至少挑1个
-        for ip in own[:k]:
-            picked[ip] = delay_by_ip[ip]
-        logger.info(f"🔍 {domain}：{len(own)} 个可用，挑最快的前{CONFIG['pro_per_domain_percent']}%共 {min(len(own), k)} 个")
-    latency_filtered_ips = [(ip, d, d, 0) for ip, d in picked.items()]
-    logger.info(f"🔍 按域名挑选完成，共 {len(latency_filtered_ips)} 个IP进测速")
-
-    # 8. TCP Ping测试（只测试延迟，不测试带宽）
-    # 对筛选后的IP进行精确的TCP延迟测试
-    logger.info("🔍 ===== TCP Ping测试 =====")
-    tcp_ping_ips = test_ips_concurrently([ip for ip, _, _, _ in latency_filtered_ips])
-
-    # 9. 带宽测试（只对各域名挑出的最快IP进行带宽测试）
-    logger.info("🔍 ===== 带宽测试 =====")
-    # 进行带宽测试
-    bandwidth_results = []
-    # 并发测带宽：逐个排队测，一个慢 IP 就能拖住整轮
-    def _bw(item):
-        i, (ip, delay) = item
-        is_fast, bandwidth, latency = test_ip_bandwidth_only(ip, i, len(tcp_ping_ips))
-        if not is_fast:
-            return None
-        # 使用TCP Ping测试的延迟数据，稳定性默认100
-        score = calculate_score(delay, delay, bandwidth, 100)
-        return (ip, delay, delay, bandwidth, latency, score)
-    with ThreadPoolExecutor(max_workers=16) as ex:
-        for r in ex.map(_bw, enumerate(tcp_ping_ips, 1)):
-            if r:
-                bandwidth_results.append(r)
-    available_ips = bandwidth_results
+        for ip, s in own[:k]:
+            keep.add(ip)
+        logger.info(f"🏆 {domain}：测速后 {len(own)} 个，挑速度最快的前{CONFIG['pro_per_domain_percent']}%共 {min(len(own), k)} 个")
+    available_ips = [(ip, 0, 0, s, 0, s) for ip, s in speed_results if ip in keep]
+    logger.info(f"🏆 按域名挑选完成，Pro 共 {len(available_ips)} 个IP")
 
     # 8. 保存高级文件（按评分排序）
     # 生成高级版IP列表和详细排名信息
@@ -1498,7 +1525,7 @@ def main():
         # 按评分排序（如果测试了带宽）
         if len(available_ips[0]) > 5:
             available_ips.sort(key=lambda x: x[5], reverse=True)  # 按评分排序
-        logger.info(f"📊 按综合评分排序完成")
+        logger.info(f"📊 按实测速度排序完成")
         
         # 保存高级文件（高级选项）
         # 保存优选IP列表
@@ -1510,13 +1537,14 @@ def main():
         # 保存详细排名信息
         with open('Ranking.txt', 'w', encoding='utf-8') as f:
             for i, (ip, min_delay, avg_delay, bandwidth, latency, score) in enumerate(available_ips, 1):
-                f.write(f"📊 [{i}/{len(available_ips)}] {ip}（延迟 {min_delay}ms，带宽 {bandwidth:.2f}Mbps，评分 {score:.1f}）\n")
+                f.write(f"📊 [{i}/{len(available_ips)}] {ip}（实测速度 {bandwidth:.2f}Mbps）\n")
         logger.info(f"📄 已保存排名详情到 Ranking.txt")
         
         # 保存高级格式化文件（使用优选IP重新生成）
         # 对优选IP进行地区识别，生成高级版格式化结果
         logger.info("🌍 ===== 高级地区识别与结果格式化 =====")
         # 使用优选IP进行地区识别
+        speed_by_ip = {r[0]: r[3] for r in available_ips}
         pro_ip_delay_data = [(ip, 0, 0) for ip, _, _, _, _, _ in available_ips]
         pro_region_results = get_regions_concurrently(pro_ip_delay_data)
         
@@ -1531,8 +1559,8 @@ def main():
         # 生成高级格式化结果（同一个 IP 沿用基础版那句宣传语）
         pro_result_ips = []
         for region in sorted(pro_region_groups.keys()):
-            # 同一地区内按延迟排序（更快的在前）
-            sorted_ips = sorted(pro_region_groups[region], key=lambda x: x[2])  # 按min_delay排序
+            # 同一地区内按实测速度排序（更快的在前）
+            sorted_ips = sorted(pro_region_groups[region], key=lambda x: speed_by_ip.get(x[0], 0), reverse=True)
             for idx, (ip, code, min_delay, avg_delay) in enumerate(sorted_ips, 1):
                 pro_result_ips.append(ip)
             logger.debug(f"高级地区 {region} 格式化完成，包含 {len(sorted_ips)} 个IP")
