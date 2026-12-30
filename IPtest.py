@@ -815,6 +815,7 @@ def test_ip_speed(ip, max_bytes=5 * 1024 * 1024, deadline=6.0):
             buf += chunk
         head, _, rest = buf.partition(b'\r\n\r\n')
         if b' 200' not in head.split(b'\r\n')[0]:
+            logger.info(f"⚠️ {ip} 测速响应异常: {head.split(chr(13).encode())[0][:60]!r}")
             tls.close()
             return 0.0
         got = len(rest)
@@ -827,9 +828,11 @@ def test_ip_speed(ip, max_bytes=5 * 1024 * 1024, deadline=6.0):
         elapsed = time.time() - t0
         tls.close()
         if got < 100 * 1024 or elapsed <= 0:
+            logger.info(f"⚠️ {ip} 测速数据太少: {got} 字节")
             return 0.0
         return got * 8 / elapsed / 1e6
-    except Exception:
+    except Exception as e:
+        logger.info(f"⚠️ {ip} 测速失败: {type(e).__name__} {str(e)[:60]}")
         return 0.0
 
 
