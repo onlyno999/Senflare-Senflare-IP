@@ -114,7 +114,7 @@ CONFIG = {
     "advanced_mode": True,                  # 高级模式开关（True=开启，False=关闭）
     "bandwidth_test_count": 3,              # 带宽测试次数
     "bandwidth_test_size_mb": 10,             # 带宽测试文件大小（MB）
-    "pro_per_domain_percent": 30,           # 测速后每个域名挑速度最快的前百分之几进 Pro
+    "pro_per_domain_percent": 50,           # 测速后每个域名挑速度最快的前百分之几进 Pro
 }
 
 # ===== 国家/地区映射表 =====
