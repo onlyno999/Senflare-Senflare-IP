@@ -87,7 +87,7 @@ CONFIG = {
     # 📥 IP来源配置 - 只解析下面这些域名
     # 只做普通 DoH 解析：域名正常返回什么 IP 就收什么，不做地域扫描。
     "domains": [
-        'cf.090227.xyz',
+        'sin.xxxxxxxx.nyc.mn',
         'lax.xxxxxxxx.nyc.mn',
         'nrt.xxxxxxxx.nyc.mn',
         'fra.xxxxxxxx.nyc.mn',
