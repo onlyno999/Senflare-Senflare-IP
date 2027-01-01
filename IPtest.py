@@ -87,14 +87,13 @@ CONFIG = {
     # 📥 IP来源配置 - 只解析下面这些域名
     # 只做普通 DoH 解析：域名正常返回什么 IP 就收什么，不做地域扫描。
     "domains": [
-        'sin.xxxxxxxx.nyc.mn',
+        'cf.777791.xyz',
         'lax.xxxxxxxx.nyc.mn',
         'nrt.xxxxxxxx.nyc.mn',
         'fra.xxxxxxxx.nyc.mn',
         'saas.sin.fan',
         'cloudflare-ip.mofashi.ltd',
         'cloudflare.182682.xyz',
-        'cf.777791.xyz',
     ],
 
     # 🔍 网络测试配置
